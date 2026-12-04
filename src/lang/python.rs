@@ -2233,6 +2233,38 @@ mod tests {
     }
 
     #[test]
+    fn unannotated_return_of_a_function_is_blocked() {
+        let source = "def make_adder(n: int):\n    def add(x):\n        return x + n\n    return add\n\n\
+            def scale(k: float):\n    return lambda x: x * k\n\n\
+            def sorted_key(xs):\n    return sorted(xs, key=lambda x: -x)\n\n\
+            def return_one_with_inner_lambda():\n    def g():\n        return lambda x: x\n    return 1\n\n\
+            def return_one_with_inner_return():\n    def g():\n        return g\n    return 1\n\n\
+            def return_lambda_assigned(xs):\n    f = lambda x: x\n    return f\n";
+        let (fns, _) = exports("m.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+
+        for name in ["make_adder", "scale"] {
+            let f = get(name);
+            assert_eq!(
+                f.blocker.as_deref(),
+                Some("returns a function"),
+                "{name}: {f:?}"
+            );
+            assert_eq!(f.returns, "unknown", "{name}: {f:?}");
+        }
+
+        for name in [
+            "sorted_key",
+            "return_one_with_inner_lambda",
+            "return_one_with_inner_return",
+            "return_lambda_assigned",
+        ] {
+            let f = get(name);
+            assert!(f.blocker.is_none(), "{name}: {f:?}");
+        }
+    }
+
+    #[test]
     fn reads_all_after_a_docstring_and_imports() {
         let source = "\"\"\"Text helpers.\"\"\"\n\
             from os import path\n\
