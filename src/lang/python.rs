@@ -1583,6 +1583,15 @@ fn function(
     {
         blocker = blocker.or_else(|| Some(format!("decorated with `@{d}`")));
     }
+    // No return annotation, but the body returns a `lambda` or an inner `def`: a function
+    // cannot cross a bridge.
+    if blocker.is_none()
+        && node.child_by_field_name("return_type").is_none()
+        && let Some(body) = body
+        && returns_function(body, source)
+    {
+        blocker = Some("returns a function".into());
+    }
     let mut returns: String = node
         .child_by_field_name("return_type")
         .map_or_else(|| "unknown".into(), |r| to_ts_type(text(r, source)));
@@ -1622,6 +1631,48 @@ fn function(
         blocker,
         ..Default::default()
     })
+}
+
+/// Whether the body `return`s a `lambda` or a `def` inside the function, at its own level.
+fn returns_function(body: Node, source: &str) -> bool {
+    let mut inner_defs: Vec<&str> = Vec::new();
+    syntax::walk(body, |n| {
+        if n.kind() == "function_definition"
+            && let Some(name) = n.child_by_field_name("name")
+        {
+            inner_defs.push(text(name, source));
+        }
+    });
+    let mut returns_function = false;
+    syntax::walk(body, |n| {
+        if n.kind() == "return_statement"
+            && !inside_inner_def(n, body)
+            && let Some(expr) = n.named_child(0)
+        {
+            let returns_lambda = expr.kind() == "lambda";
+            let returns_inner_def =
+                expr.kind() == "identifier" && inner_defs.contains(&text(expr, source));
+            if returns_lambda || returns_inner_def {
+                returns_function = true;
+            }
+        }
+    });
+    returns_function
+}
+
+/// Whether `node` sits inside a nested `def`, not just inside `body`.
+fn inside_inner_def(node: Node, body: Node) -> bool {
+    let mut parent = node.parent();
+    while let Some(p) = parent {
+        if p.id() == body.id() {
+            break;
+        }
+        if p.kind() == "function_definition" {
+            return true;
+        }
+        parent = p.parent();
+    }
+    false
 }
 
 /// Parameters in the type dialect, and a reason when the signature cannot cross a bridge.
