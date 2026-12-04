@@ -45,7 +45,10 @@ fn a_new_app_is_done_only_when_every_approved_case_passes_unchanged() {
     let stub = spec::check(&app, None).unwrap();
     assert!(!stub.done);
     assert_eq!((stub.approved.passed, stub.approved.total), (0, 1));
-    assert!(stub.next.as_deref().unwrap().contains("hello"));
+    let stub_next = stub.next.as_deref().unwrap();
+    assert!(stub_next.contains("hello"), "{stub_next}");
+    assert!(!stub_next.contains("1 of 1 approved cases"), "{stub_next}");
+    assert!(stub_next.contains("the approved case fails"), "{stub_next}");
 
     write(&app.join("src/main.rs"), GREETER);
     let written = spec::check(&app, None).unwrap();
@@ -56,7 +59,16 @@ fn a_new_app_is_done_only_when_every_approved_case_passes_unchanged() {
     let edited = spec::check(&app, None).unwrap();
     assert!(!edited.done);
     assert_eq!(standing(&edited, "hello"), (Standing::Changed, false));
-    assert!(edited.next.as_deref().unwrap().contains("changed"));
+    let edited_next = edited.next.as_deref().unwrap();
+    assert!(edited_next.contains("changed"), "{edited_next}");
+    assert!(
+        !edited_next.contains("approved cases changed"),
+        "{edited_next}"
+    );
+    assert!(
+        edited_next.contains("the approved case `hello` changed since the user approved it"),
+        "{edited_next}"
+    );
 
     write(
         &app.join(spec::CASES).join("hello.stdout"),
@@ -172,4 +184,103 @@ fn a_name_cargo_would_refuse_is_refused_before_any_file_is_written() {
     assert!(spec::new_app(&dir, None).is_err());
     assert!(!dir.join("Cargo.toml").exists());
     assert!(spec::new_app(&dir, Some("fast")).is_ok());
+}
+
+#[test]
+fn one_changed_case_reads_singular_and_two_changed_cases_keep_the_plural() {
+    let root = temp("changed-count");
+    let app = root.join("greet");
+    spec::new_app(&app, None).unwrap();
+    spec::approve(&app, &[]).unwrap();
+
+    write(
+        &app.join(spec::CASES).join("no-name.toml"),
+        "bin.name = \"greet\"\nargs = []\nstatus.code = 2\nfs.sandbox = true\n",
+    );
+    write(&app.join(spec::CASES).join("no-name.stderr"), "usage\n");
+    spec::approve(&app, &["no-name".to_string()]).unwrap();
+
+    write(&app.join(spec::CASES).join("hello.stdout"), "Hi, world!\n");
+    let one = spec::check(&app, None).unwrap();
+    let one_next = one.next.as_deref().unwrap();
+    assert!(
+        one_next.contains("the approved case `hello` changed since the user approved it"),
+        "{one_next}"
+    );
+    assert!(!one_next.contains("approved cases changed"), "{one_next}");
+
+    write(&app.join(spec::CASES).join("no-name.stderr"), "usage!\n");
+    let two = spec::check(&app, None).unwrap();
+    let two_next = two.next.as_deref().unwrap();
+    assert!(
+        two_next.contains("approved cases changed since the user approved them"),
+        "{two_next}"
+    );
+    assert!(!two_next.contains("the approved case `"), "{two_next}");
+}
+
+const SIMPLE_HELLO: &str = r#"fn main() {
+    println!("Hello, world!");
+}
+"#;
+
+fn app_with_hello_and_no_name(root: &Path, name: &str, app_src: &str) -> std::path::PathBuf {
+    let app = root.join(name);
+    spec::new_app(&app, None).unwrap();
+    write(&app.join("src/main.rs"), app_src);
+    write(
+        &app.join(spec::CASES).join("hello.toml"),
+        "bin.name = \"greet\"\nargs = []\nstatus.code = 0\nfs.sandbox = true\n",
+    );
+    write(
+        &app.join(spec::CASES).join("hello.stdout"),
+        "Hello, world!\n",
+    );
+    write(
+        &app.join(spec::CASES).join("no-name.toml"),
+        "bin.name = \"greet\"\nargs = []\nstatus.code = 2\nfs.sandbox = true\n",
+    );
+    spec::approve(&app, &[]).unwrap();
+    app
+}
+
+#[test]
+fn failed_count_reads_fails_for_one_failure_and_fail_for_more() {
+    let root = temp("failed-count");
+
+    let one_failure = app_with_hello_and_no_name(&root, "one-failure", SIMPLE_HELLO);
+    let one = spec::check(&one_failure, None).unwrap();
+    let one_next = one.next.as_deref().unwrap();
+    assert!(
+        one_next.contains("1 of 2 approved cases fails"),
+        "{one_next}"
+    );
+    assert_eq!(one.approved.total, 2);
+
+    let both_fail = app_with_hello_and_no_name(&root, "both-fail", "fn main() {}\n");
+    let two = spec::check(&both_fail, None).unwrap();
+    let two_next = two.next.as_deref().unwrap();
+    assert!(
+        two_next.contains("2 of 2 approved cases fail"),
+        "{two_next}"
+    );
+    assert!(
+        !two_next.contains("2 of 2 approved cases fails"),
+        "{two_next}"
+    );
+    assert_eq!(two.approved.total, 2);
+}
+
+#[test]
+fn spec_check_with_case_reads_the_approved_case_singular() {
+    let root = temp("with-case");
+    let app = root.join("greet");
+    spec::new_app(&app, None).unwrap();
+    spec::approve(&app, &[]).unwrap();
+
+    let scoped = spec::check(&app, Some("hello")).unwrap();
+    let next = scoped.next.as_deref().unwrap();
+    assert_eq!(scoped.approved.total, 1);
+    assert!(next.contains("the approved case fails"), "{next}");
+    assert!(!next.contains("1 of 1 approved cases"), "{next}");
 }
