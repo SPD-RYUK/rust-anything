@@ -569,7 +569,7 @@ enum Cmd {
     /// diff, its last switch from the audit log, the whole app's glue, and which recordings the
     /// original changed past since they were made. Commit the map (`--write`) to see upstream changes in it.
     Map {
-        /// Repository root.
+        /// Repository root, or a crate folder made by `bridge`.
         #[arg(default_value = ".")]
         repo: PathBuf,
         /// Also look for crates in this folder (crates kept outside the repository).
