@@ -1635,29 +1635,132 @@ fn function(
 
 /// Whether the body `return`s a `lambda` or a `def` inside the function, at its own level.
 fn returns_function(body: Node, source: &str) -> bool {
-    let mut inner_defs: Vec<&str> = Vec::new();
-    syntax::walk(body, |n| {
-        if n.kind() == "function_definition"
-            && let Some(name) = n.child_by_field_name("name")
-        {
-            inner_defs.push(text(name, source));
-        }
-    });
+    let mut inner_defs: Vec<String> = Vec::new();
+    collect_inner_defs(body, source, &mut inner_defs);
     let mut returns_function = false;
     syntax::walk(body, |n| {
         if n.kind() == "return_statement"
             && !inside_inner_def(n, body)
-            && let Some(expr) = n.named_child(0)
+            && let Some(expr) = named_expr(n)
         {
+            let expr = unwrap_parens(expr);
             let returns_lambda = expr.kind() == "lambda";
-            let returns_inner_def =
-                expr.kind() == "identifier" && inner_defs.contains(&text(expr, source));
+            let returns_inner_def = expr.kind() == "identifier" && {
+                let name = text(expr, source);
+                inner_defs.iter().any(|n| n == name) && !reassigned_before(name, n, body, source)
+            };
             if returns_lambda || returns_inner_def {
                 returns_function = true;
             }
         }
     });
     returns_function
+}
+
+/// Collect `def`s bound in this scope, incl. in control-flow blocks; not inside nested `def`/`class`.
+fn collect_inner_defs(node: Node, source: &str, out: &mut Vec<String>) {
+    for child in named_children(node) {
+        match child.kind() {
+            "function_definition" => {
+                if let Some(name) = child.child_by_field_name("name") {
+                    out.push(text(name, source).to_string());
+                }
+            }
+            "class_definition" => {}
+            _ => collect_inner_defs(child, source, out),
+        }
+    }
+}
+
+/// Whether a `name` in `inner_defs` is definitely reassigned in this scope before `ret`.
+fn reassigned_before(name: &str, ret: Node, body: Node, source: &str) -> bool {
+    let mut found = false;
+    syntax::walk(body, |n| {
+        if !found
+            && n.start_byte() < ret.start_byte()
+            && !inside_inner_def(n, body)
+            && !inside_conditional(n, body)
+            && is_reassignment_of(n, name, source)
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Whether `n` rebinds `name`, excluding `name = name`.
+fn is_reassignment_of(n: Node, name: &str, source: &str) -> bool {
+    let bound = match n.kind() {
+        "assignment" | "augmented_assignment" | "for_statement" => n
+            .child_by_field_name("left")
+            .is_some_and(|l| target_contains(l, name, source)),
+        "named_expression" => n
+            .child_by_field_name("name")
+            .is_some_and(|x| text(x, source) == name),
+        _ => false,
+    };
+    if !bound {
+        return false;
+    }
+    // `name = name` leaves the binding unchanged.
+    !(n.kind() == "assignment"
+        && n.child_by_field_name("right")
+            .is_some_and(|r| r.kind() == "identifier" && text(r, source) == name))
+}
+
+/// Whether `name` appears in an assignment target (incl. tuple/list destructuring).
+fn target_contains(target: Node, name: &str, source: &str) -> bool {
+    if target.kind() == "identifier" {
+        return text(target, source) == name;
+    }
+    named_children(target)
+        .into_iter()
+        .any(|c| target_contains(c, name, source))
+}
+
+/// Whether `node` sits inside a conditional/loop, so a reassignment is not definite.
+fn inside_conditional(node: Node, body: Node) -> bool {
+    let mut parent = node.parent();
+    while let Some(p) = parent {
+        if p.id() == body.id() {
+            break;
+        }
+        if matches!(
+            p.kind(),
+            "if_statement"
+                | "elif_clause"
+                | "else_clause"
+                | "for_statement"
+                | "while_statement"
+                | "try_statement"
+                | "except_clause"
+                | "with_statement"
+                | "match_statement"
+                | "case"
+                | "if_clause"
+        ) {
+            return true;
+        }
+        parent = p.parent();
+    }
+    false
+}
+
+/// First named child, ignoring comments/continuation extras.
+fn named_expr(node: Node) -> Option<Node> {
+    named_children(node)
+        .into_iter()
+        .find(|c| c.kind() != "comment" && c.kind() != "line_continuation")
+}
+
+/// Unwrap parentheses around an expression, keeping calls/tuples opaque.
+fn unwrap_parens(mut node: Node) -> Node {
+    while node.kind() == "parenthesized_expression"
+        && let Some(inner) = named_expr(node)
+    {
+        node = inner;
+    }
+    node
 }
 
 /// Whether `node` sits inside a nested `def`, not just inside `body`.
@@ -2313,6 +2416,78 @@ mod tests {
             let f = get(name);
             assert!(f.blocker.is_none(), "{name}: {f:?}");
         }
+    }
+
+    #[test]
+    fn nested_scope_defs_do_not_affect_outer_return() {
+        let source = "def nested_inside_inner_def():\n    def g():\n        def h(): pass\n        return h\n    return h\n\ndef nested_inside_class():\n    class C:\n        def m(self): pass\n    return m\n";
+        let (fns, _) = exports("m.py", source);
+        for name in ["nested_inside_inner_def", "nested_inside_class"] {
+            let f = fns.iter().find(|f| f.name == name).unwrap();
+            assert!(f.blocker.is_none(), "{name}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn inner_def_in_control_flow_block_is_collected() {
+        let source = "def f(c):
+    if c:
+        def add(x):
+            return x
+    return add
+";
+        let (fns, _) = exports("m.py", source);
+        let f = fns.iter().find(|f| f.name == "f").unwrap();
+        assert_eq!(f.blocker.as_deref(), Some("returns a function"), "{f:?}");
+    }
+
+    #[test]
+    fn reassigned_inner_def_is_not_blocked() {
+        let source = "def reassigned():\n    def add(x):\n        return x\n    add = None\n    return add\n\ndef unchanged():\n    def add(x):\n        return x\n    add = add\n    return add\n";
+        let (fns, _) = exports("m.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert!(
+            get("reassigned").blocker.is_none(),
+            "{:?}",
+            get("reassigned")
+        );
+        assert_eq!(
+            get("unchanged").blocker.as_deref(),
+            Some("returns a function"),
+            "{:?}",
+            get("unchanged")
+        );
+    }
+
+    #[test]
+    fn parenthesized_and_commented_returns_are_classified() {
+        let source = "def paren_def():\n    def add(x):\n        return x\n    return (add)\n\ndef paren_lambda():\n    return (lambda x: x)\n\ndef commented_def():\n    def add(x):\n        return x\n    return add  # inner\n\ndef commented_paren():\n    def add(x):\n        return x\n    return (add  # inner\n    )\n\ndef continued_def():\n    def add(x):\n        return x\n    return \\\n        add\n\ndef call_still_opaque(xs):\n    return (sorted(xs, key=lambda x: -x))\n\ndef tuple_not_unwrapped():\n    def add(x):\n        return x\n    return (add,)\n";
+        let (fns, _) = exports("m.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        for name in [
+            "paren_def",
+            "paren_lambda",
+            "commented_def",
+            "commented_paren",
+            "continued_def",
+        ] {
+            let f = get(name);
+            assert_eq!(
+                f.blocker.as_deref(),
+                Some("returns a function"),
+                "{name}: {f:?}"
+            );
+        }
+        assert!(
+            get("call_still_opaque").blocker.is_none(),
+            "{:?}",
+            get("call_still_opaque")
+        );
+        assert!(
+            get("tuple_not_unwrapped").blocker.is_none(),
+            "{:?}",
+            get("tuple_not_unwrapped")
+        );
     }
 
     #[test]
