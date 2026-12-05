@@ -117,5 +117,5 @@ move out of the original file into one that stays in the target first. The crate
 panic into `fatalError`: `diff` compares a trap with a trap. A port's `Err("Type: message")` is
 thrown as `<Crate>Error` with that type name and message, and `diff` compares both with the
 original's error. Methods, extensions, closures, `inout`, generics, `async`, `Set` and the
-project's own types stay in Swift; there is no `shadow`, `--batch`, `bench` or `profile` for Swift
+project's own types stay in Swift; there is no `shadow`, `--batch` or `profile` for Swift
 yet ([issue #200](https://github.com/erkamyaman/rust-anything/issues/200)).
