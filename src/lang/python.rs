@@ -2456,7 +2456,12 @@ mod tests {
             "def scale_parens(k):\n    return (lambda x: x * k)\n\ndef make_adder_parens(n):\n    def add(x):\n        return x + n\n    return ((add))\n",
         );
         for f in &functions {
-            assert_eq!(f.blocker.as_deref(), Some("returns a function"), "{}", f.name);
+            assert_eq!(
+                f.blocker.as_deref(),
+                Some("returns a function"),
+                "{}",
+                f.name
+            );
         }
         assert_eq!(functions.len(), 2);
     }
