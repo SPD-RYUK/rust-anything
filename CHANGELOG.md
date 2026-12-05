@@ -20,6 +20,10 @@
   before, it mapped the generated crate, listed its `python/<name>_rs/` wrapper as a unit not
   ported yet, and `--write` put a `rust/PORT_MAP.md` inside the crate. The MCP `map` tool does the
   same (#1667, #1695 by @SPD-RYUK).
+- Docs: the Bench page says `bench` prints a slower port as "N.Nx slower" (each row and the overall
+  line) and that only `--json` keeps the raw ratio below 1 in `speedup`. The Bench table, the C, Go,
+  Java and TS/JS pages and the real-world results they quote use the same wording (#1668, #1696 by
+  @SPD-RYUK).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function

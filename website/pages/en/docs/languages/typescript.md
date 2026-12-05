@@ -43,6 +43,6 @@ Per call, a port pays the bridge every time, and V8 runs small functions in nano
 | The same search in the browser (wasm, one thread) | 10 ms | 0.95 ms: 11.5x |
 | Fuse.js, 50,000 strings | 91.2 ms | 2.8 ms: 32x |
 | vercel/ms `parse` x100,000 | 11.8 ms | 0.65 ms: 18x (3.4x counting the handover) |
-| vercel/ms `format` x100,000 | 2.1 ms | 2.5 ms with the handover: 0.8x |
+| vercel/ms `format` x100,000 | 2.1 ms | 2.5 ms with the handover: 1.2x slower |
 
 Case studies: [json-server](/docs/real-world/json-server), [Fuse.js](/docs/real-world/fuse-js), [vercel/ms](/docs/real-world/vercel-ms), [x18n](/docs/real-world/x18n).
