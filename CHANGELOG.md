@@ -16,6 +16,10 @@
 - C bridge: the link note goes on with the crate folder's own separator, so an `--out` given as
   `rust\add` or an extended-length `\\?\C:\...` path names files Windows can open (follow-up to
   #1643).
+- `map` given a crate folder made by `bridge` maps the crate's repository, as `log` and `rules` do:
+  before, it mapped the generated crate, listed its `python/<name>_rs/` wrapper as a unit not
+  ported yet, and `--write` put a `rust/PORT_MAP.md` inside the crate. The MCP `map` tool does the
+  same (#1667, #1695 by @SPD-RYUK).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
