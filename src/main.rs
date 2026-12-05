@@ -3282,6 +3282,18 @@ mod tests {
             ]
         );
 
+        // A slower port reads "Nx slower" in the overall line too, never a speedup below 1:
+        // the wording the Bench page quotes.
+        let slow = vec![bench_row("double", 0.5, false)];
+        let v_slow = verdict(&slow, Lang::Ts, cd);
+        let joined_slow = bench_summary_lines(&slow, &v_slow, cd).join("\n");
+        assert!(
+            joined_slow.contains(
+                "Overall 2.0x slower (geometric mean); 0 of 1 function at least 1.1x faster."
+            ),
+            "{joined_slow}"
+        );
+
         let mixed = vec![
             bench_row("double", 4.0, false),
             bench_row("triple", 0.5, false),
