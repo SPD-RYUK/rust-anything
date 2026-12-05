@@ -35,7 +35,7 @@ Found by recorded cases on real code:
 
 ## Speed
 
-Per call, a port pays the bridge every time, and V8 runs small functions in nanoseconds. vercel/ms ran at 1.8x slower per call over its recorded cases; x18n's core ports are slower than the TS as called from JS. As batches, the loop moves to Rust:
+Per call, a port pays the bridge every time, and V8 runs small functions in nanoseconds. The Rust port of vercel/ms ran at 1.8x slower per call over its recorded cases; x18n's core ports are slower than the TS as called from JS. As batches, the loop moves to Rust:
 
 | Workload | Original | With rust-anything |
 | --- | ---: | ---: |

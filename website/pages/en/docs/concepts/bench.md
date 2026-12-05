@@ -29,9 +29,9 @@ Measured per call on real code ([six languages](/docs/real-world/six-languages))
 | Python | **1.35x faster** (1.5-1.9x on most calls) | ship |
 | C | 1.1x slower: ctype 1.1-1.4x faster, glibc's tuned `strtod`, `strspn`, `strcmp` 1.4-2.0x slower | optimize or keep the slower ones |
 | Java | 5.6x slower | port bigger units |
-| Go | 25.0x slower | port bigger units |
+| Go | about 25x slower | port bigger units |
 
-All 29 functions of x18n's core that can move without an API change were ported: every gate passes and 7,925 recorded cases match exactly, and `bench` showed the ports are slower than the TS as called from JS, because the bridge costs more than the work ([report](https://github.com/erkamyaman/rust-anything/blob/main/demo/x18n-core/README.md)). vercel/ms ran at 1.8x slower per call over its recorded cases ([case study](/docs/real-world/vercel-ms)).
+All 29 functions of x18n's core that can move without an API change were ported: every gate passes and 7,925 recorded cases match exactly, and `bench` showed the ports are slower than the TS as called from JS, because the bridge costs more than the work ([report](https://github.com/erkamyaman/rust-anything/blob/main/demo/x18n-core/README.md)). The Rust port of vercel/ms ran at 1.8x slower per call over its recorded cases ([case study](/docs/real-world/vercel-ms)).
 
 ## What wins: moving the loop
 
