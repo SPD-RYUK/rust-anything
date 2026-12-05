@@ -135,6 +135,21 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
+/// How the warning for a folder with no source of a supported language starts; the folder follows.
+pub const NO_SOURCE: &str = "no source files of a supported language \
+    (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift)";
+
+impl Report {
+    /// The warning that the folder has no source file of a supported language, when `analyze`
+    /// gave it: the plan and the port map say so instead of describing an empty project.
+    pub fn no_source_warning(&self) -> Option<&str> {
+        self.warnings
+            .iter()
+            .map(String::as_str)
+            .find(|w| w.starts_with(NO_SOURCE))
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Summary {
     pub packages: usize,
@@ -907,10 +922,7 @@ fn build(
             && requested_lang.is_none()
             && Lang::detect_optional(root).is_none()
         {
-            warnings.push(format!(
-                "no source files of a supported language (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift) under {}",
-                root.display()
-            ));
+            warnings.push(format!("{NO_SOURCE} under {}", root.display()));
         }
     }
     Report {

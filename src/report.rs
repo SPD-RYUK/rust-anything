@@ -90,10 +90,7 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
 
 fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
     let s = &r.summary;
-    let names_language = !r
-        .warnings
-        .iter()
-        .any(|w| w.starts_with("no source files of a supported language"));
+    let names_language = r.no_source_warning().is_none();
     if names_language {
         writeln!(
             out,

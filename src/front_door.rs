@@ -70,6 +70,27 @@ impl AppKind {
     }
 }
 
+/// The `app wire` command to run next for an app of this kind, with the repository as the person
+/// gave it: `app front-door` prints it after building the front door, and `app lift` when nothing
+/// is wired yet. `root` is the app's own name when no command was recorded, the name its root
+/// command is wired under.
+pub fn wire_hint(repo: &Path, kind: AppKind, root: Option<&str>) -> String {
+    let repo = app::cli_path(repo);
+    match (kind, root) {
+        (AppKind::Library, _) => format!("rust-anything app wire {repo} <unit crate>"),
+        // `cli_arg` quotes so that cmd keeps the route one argument too.
+        (AppKind::Http, _) => format!(
+            "rust-anything app wire {repo} <unit> --route {}",
+            app::cli_arg("GET /path/{param}")
+        ),
+        (AppKind::Cli, Some(root)) => format!(
+            "rust-anything app wire {repo} <unit> --command {}",
+            app::cli_path(root)
+        ),
+        (AppKind::Cli, None) => format!("rust-anything app wire {repo} <unit> --command <name>"),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WiredUnit {
     pub name: String,
@@ -1057,11 +1078,12 @@ fn library_front_door(
     ensure!(
         !state.api.is_empty(),
         "read {} as a library and found no exported function or class. \
-         For a CLI, first run `rust-anything app record {} -- <command>`. \
-         For a server, add `--http <requests.jsonl>` before `--`. \
+         For a CLI, first run `rust-anything app record {repo} -- <command>`. \
+         For a server, first run `rust-anything app record {repo} --http -- <command>`; add \
+         `--inputs <requests.jsonl>` before `--` for requests its docs do not show. \
          For a library, check that this folder is its root.",
         repo.display(),
-        app::cli_path(repo)
+        repo = app::cli_path(repo)
     );
     let files: Vec<(&str, String)> = vec![
         ("Cargo.toml", crate::library::cargo_toml(&package, &name)),
@@ -1456,6 +1478,36 @@ fn wire_unit(opts: &WireOptions) -> Result<WireOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wire_hint_has_a_form_for_each_kind_of_app() {
+        // Issue #1324: front-door and lift print these, so a copied command has every argument.
+        let repo = Path::new("my app");
+        let r = app::cli_path(repo);
+        assert_eq!(
+            wire_hint(repo, AppKind::Library, None),
+            format!("rust-anything app wire {r} <unit crate>")
+        );
+        assert_eq!(
+            wire_hint(repo, AppKind::Http, None),
+            format!(
+                "rust-anything app wire {r} <unit> --route {}",
+                app::cli_arg("GET /path/{param}")
+            )
+        );
+        // With no recorded command, the root command is wired under the app's own name.
+        assert_eq!(
+            wire_hint(repo, AppKind::Cli, Some("my cli")),
+            format!(
+                "rust-anything app wire {r} <unit> --command {}",
+                app::cli_path("my cli")
+            )
+        );
+        assert_eq!(
+            wire_hint(repo, AppKind::Cli, None),
+            format!("rust-anything app wire {r} <unit> --command <name>")
+        );
+    }
 
     #[test]
     fn helper_modules_are_read_the_way_rust_reads_them() {

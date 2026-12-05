@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
+  original's code: each open-world tool now names what it actually runs. `build` runs
+  cargo, `diff` replays recorded cases against the built port, `shadow` runs `gofmt` for
+  generated Go modules, and `spec_check` runs cargo and the built app against spec cases
+  (#1353).
+- `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
+  notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
+  Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
+  `tests/swift.rs` (#1462, #1518 by @Plastic-time).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is
@@ -14,6 +23,8 @@
   `"\udc00\U00010000"` and a replay that confuses the two fails. Other strings with lone
   surrogates keep `$utf16`, so existing recordings stay valid. A `record --inputs` line that fails
   to parse (a JSON escape of a lone surrogate) names both markers (#1477, reported by @alfa-reza).
+- CONTRIBUTING's test list names `tests/obligations_source.rs`, so
+  `contributing_lists_every_integration_test_suite` passes again (#1526 by @Plastic-time).
 - `obligations` reads `rust/obligations-source.toml` when the repository does not show the
   original: `lang` forces the language, `entry` names its executables (read even when ignored or
   without an extension, so the app counts as a CLI and its error paths count, but not its
@@ -22,6 +33,12 @@
   is accepted when it matches the file and otherwise says to write it there, instead of being
   refused. An entry where no command or flag was detected is reported as a site on that family,
   never as a library (#1477, reported by @alfa-reza).
+- `go` and `profile`, given a workload they cannot run for Python or Go, suggest the command with
+  the subcommand that was run and the repository as it was given (`` `rust-anything go app --
+  python3 bench.py` ``), as their unsupported-language errors already name the subcommand. Before,
+  both said `rust-anything profile . -- ...`, which under `go` profiles the current folder and ports
+  nothing. A Node too old for `--cpu-prof` in `NODE_OPTIONS`, given a wrapper such as `npx`, also
+  says `go` cannot reach the node, not `profile` (#1309, #1521 by @Plastic-time).
 - C: `putc`, `fputc`, `dprintf`, `vprintf` and `vfprintf` count as printing, as `printf` does,
   so `bridge` keeps a function that calls one in C with the reason ``prints (`putc`)``. Before, a
   port that dropped the output passed `diff`. A member call such as `ops->putc(c)` is still not a
@@ -30,6 +47,11 @@
   `Environment.UserDomainName`, `Environment.GetCommandLineArgs` and `AppContext.BaseDirectory`
   count as reading the environment, as `Environment.CurrentDirectory` does, so `bridge` keeps a
   method that reads one in C# and `analyze` lists it under "State outside the arguments" (#1449).
+- `app front-door`, when it reads a folder as a library and finds no export, gives the full server
+  command, `` `rust-anything app record <repo> --http -- <command>` ``, and says that requests its
+  docs do not show go in `--inputs <requests.jsonl>` before `--`. Before, it said to add `--http
+  <requests.jsonl>`, but `--http` takes no value: the file was refused as an extra argument, or
+  taken for the repository (#1458, #1522 by @Plastic-time).
 - `docs/STATUS.md` and its Tamil copy no longer list a CLI front door under Python's `package`
   cell: `package` lays out npm packages only for the front door of a Node CLI (run as
   `node node_modules/<package>/<file>`) and refuses any other, such as `python3 tool.py`. The test
@@ -37,10 +59,23 @@
 - A missing argument under `--json` names every missing argument in the error's message, as in
   `the following required arguments were not provided: <REPO>, <UNIT>`, where it stopped at the
   colon. Other usage errors keep their message (#1459, #1493 by @P-r-e-m-i-u-m).
+- `app lift`, when no unit is wired yet, gives the `app wire` command `app front-door` printed, with
+  the repository as it was given: `` `rust-anything app wire <repo> <unit> --command <name>` `` for
+  a CLI (the app's own name when only its root command was recorded), `--route` for a server and
+  `<unit crate>` for a library. Before, it said only `rust-anything app wire`, which fails on its
+  missing arguments. Both commands now come from one place, and on native Windows the server's route
+  is double-quoted, so cmd also reads it as one argument (#1324, #1523 by @Plastic-time).
 - `enable`'s refusal when recorded cases differ names the crate in the command it points at
   (`` `rust-anything diff <crate>` shows them ``), and `gate`'s fix for a failed `ported` check
   names the crate's `src/port.rs` and `rust-anything gate <crate>`. Before, both left the crate
   out, so the command failed when run from the repository root (#1485, #1487 by @badrisatyam1-ctrl).
+- `map` no longer counts "0 of 0 units have a Rust port.", which reads like a finished, empty port.
+  In a folder with no source file of a supported language and nothing else to list, it says
+  ``Nothing to map under `<repo>`: no source files of a supported language (...)`` and leaves out
+  the `map --write` hint; `map --json` carries `analyze`'s warning as `no_source`. When `analyze`
+  finds source but no unit (every file ignored, compiled files only), it says so and points at
+  `rust-anything analyze <repo>` for why, keeping the rest of the map (#1444, #1524 by
+  @Plastic-time).
 - Python bridge: a function named `error`, `port`, `native_module` or `unpickled_error`, or two
   named `area` and `area_inner`, gives a PyO3 crate that builds. Each `#[pyfunction]` wrapper and
   method is written as `<name>_py` in Rust, so it no longer clashes with the crate's own items;
@@ -57,6 +92,10 @@
 - Go: `os.Getpid()`, `os.Getppid()`, `os.Getuid()` and `os.Getgid()` count as reading the
   environment, and `time.Until()` as reading the clock, the mirror of `time.Since()`, so `bridge`
   keeps a function that calls one in Go and `analyze` counts it (#1455).
+- On Windows, usage lines and errors name `rust-anything`, not `rust-anything.exe`, so
+  `website_cli_help_matches_the_binary` passes there and `UPDATE_CLI_HELP=1` or `npm run cli-help`
+  no longer writes `.exe` into `website/content/cli-help.json`. `npm run cli-help` finds the built
+  `rust-anything.exe` and the Windows CI job runs `tests/cli_help.rs` (#1527 by @Plastic-time).
 - Swift: `FileManager.default.temporaryDirectory`, `NSUserName()` and `NSFullUserName()` count as
   reading the environment, as `NSTemporaryDirectory()` and `NSHomeDirectory()` do, so `bridge` keeps
   a function that calls one in Swift and `analyze` lists it under "State outside the arguments"

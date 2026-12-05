@@ -111,7 +111,7 @@ top-level functions and `@JvmStatic` methods (and Android JNI; see [Languages](l
 and Swift is tested for SwiftPM top-level function units (`analyze`, `bridge`, `record`, `build`,
 `diff`, and `gate` over the C ABI module map on macOS arm64; methods, extensions, closures,
 `inout`, generics, `async`, `Set`, and project types stay in Swift, printed output is not captured,
-no `shadow`, `--batch`, `bench`, or `profile`, and `swiftc` is required on `PATH`) as well as whole
+no `shadow`, `--batch`, or `profile`, and `swiftc` is required on `PATH`) as well as whole
 apps (`app record`/`app replay`). Requests for other unsupported languages (such as C++, Dart, CUDA,
 or Assembly) are tracked in issues.
 

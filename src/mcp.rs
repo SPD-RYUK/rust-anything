@@ -567,7 +567,24 @@ const FAILURES: &[FailureKind] = &[
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
-        matches: |t| t.starts_with('`') && t.contains("` must be ") && !t.contains('\n'),
+        // A combination the server refuses itself (`partial` with `force`, `device` without
+        // `profile`) is the same kind of mistake as a value of the wrong type: the call needs its
+        // arguments fixed, not a retry (issue #1471).
+        matches: |t| {
+            // A timeout is its own kind even when the command it quotes holds these words
+            // (review of #1516).
+            t.starts_with('`')
+                && !t.contains('\n')
+                // Only after the quoted command, so a value that merely reads like a timeout
+                // inside the arguments still classifies as what it is (review of #1516).
+                && !t.split('`').nth(2).is_some_and(|rest| {
+                    rest.trim_start().starts_with("is still running after")
+                })
+                && (t.contains("` must be ")
+                    || t.contains("cannot be combined with")
+                    || t.contains("needs profile")
+                    || t.contains("need profile"))
+        },
         next: None,
     },
     // Before the other substantive rules: a refusal of `app_lift` also lists other blockers
@@ -639,6 +656,24 @@ const FAILURES: &[FailureKind] = &[
         matches: |t| t.starts_with("unknown tool `"),
         next: Some("call tools/list for the tool names"),
     },
+    FailureKind {
+        code: "cases_mismatch",
+        retryable: false,
+        // `enable` inserts ` (custom batch index differs)` before the `;`, so the two halves are
+        // matched separately (review of #1513).
+        matches: |t| {
+            t.contains("recorded cases match") && t.contains("switch it on once they all do")
+        },
+        next: Some("rust-anything diff {path}"),
+    },
+    // Last: "no folder" and "No such file or directory" are what is left when nothing more
+    // specific recognised the message, so this entry goes after all of them (issue #1470).
+    FailureKind {
+        code: "not_found",
+        retryable: false,
+        matches: |t| t.starts_with("no folder") || t.contains("No such file or directory"),
+        next: None,
+    },
 ];
 
 /// The structuredContent of a failed tool call.
@@ -664,6 +699,7 @@ struct ToolMeta {
     destructive: bool,
     idempotent: bool,
     open_world: bool,
+    open_world_note: &'static str,
 }
 
 const fn meta(
@@ -678,13 +714,21 @@ const fn meta(
         destructive,
         idempotent,
         open_world,
+        open_world_note: "Runs the original's code or commands",
+    }
+}
+
+impl ToolMeta {
+    const fn note(mut self, note: &'static str) -> Self {
+        self.open_world_note = note;
+        self
     }
 }
 
 /// `[readOnly, destructive, idempotent, openWorld]` per tool. Tools that run the original's
-/// code, test commands or cargo are open-world; app_lift, enable, disable and go rewrite files
-/// the user wrote (enable puts a block in the original sources, go enables), so a client that
-/// approves non-destructive tools by itself still asks.
+/// code, test commands, cargo, the built port or formatters are open-world; app_lift, enable,
+/// disable and go rewrite files the user wrote (enable puts a block in the original sources,
+/// go enables), so a client that approves non-destructive tools by itself still asks.
 const TOOL_META: &[ToolMeta] = &[
     meta("analyze", "Analyze repository", [true, false, true, false]),
     meta(
@@ -702,12 +746,13 @@ const TOOL_META: &[ToolMeta] = &[
         "Record original behavior",
         [false, false, false, true],
     ),
-    meta("build", "Build crate", [false, false, true, true]),
+    meta("build", "Build crate", [false, false, true, true]).note("Runs cargo"),
     meta(
         "diff",
         "Diff port against recording",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs the built port against recorded cases"),
     meta("profile", "Profile workload", [false, false, true, true]),
     meta(
         "go",
@@ -727,7 +772,8 @@ const TOOL_META: &[ToolMeta] = &[
         "shadow",
         "Generate shadow module",
         [false, false, false, true],
-    ),
+    )
+    .note("Runs gofmt for generated Go modules"),
     meta(
         "gate",
         "Check definition of done",
@@ -782,7 +828,8 @@ const TOOL_META: &[ToolMeta] = &[
         "spec_check",
         "Check app against spec",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs cargo and the built app against spec cases"),
 ];
 
 fn tools() -> Value {
@@ -798,6 +845,9 @@ fn tools() -> Value {
                 "idempotentHint": m.idempotent,
                 "openWorldHint": m.open_world,
             });
+            if m.open_world {
+                tool["annotations"]["openWorldNote"] = json!(m.open_world_note);
+            }
         }
     }
     tools
@@ -2194,6 +2244,44 @@ mod tests {
     }
 
     #[test]
+    fn a_combination_the_server_refuses_is_classified_as_invalid_arguments() {
+        // Issue #1471: `partial` with `force`, and `device` without `profile`, are the caller's
+        // mistake, not a failure — a client that retries `failed` would loop on them.
+        for (tool, arguments) in [
+            (
+                "enable",
+                json!({ "crate": "rust/slug", "partial": true, "force": true }),
+            ),
+            ("record", json!({ "crate": "rust/slug", "device": true })),
+        ] {
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }))
+            .unwrap();
+            let s = &response["result"]["structuredContent"];
+            assert_eq!(s["code"], "invalid_arguments", "{tool}: {s}");
+            assert_eq!(s["retryable"], false, "{tool}: {s}");
+        }
+    }
+
+    #[test]
+    fn a_timeout_that_quotes_those_words_stays_a_timeout() {
+        // Review of #1516: the command a timeout quotes may hold `need profile`; the kind is the
+        // timeout, not an argument mistake.
+        let timed_out = failure(
+            "`cargo test -p rust/slug` is still running after 300s; it needs profile `android`",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(timed_out["code"], "timed_out", "{timed_out}");
+        assert_eq!(timed_out["retryable"], true, "{timed_out}");
+        // A quoted value inside the arguments is not a timeout sentence.
+        let value = failure(
+            "`unit` must be a string, and \"still running after 5s\" is not one",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(value["code"], "invalid_arguments", "{value}");
+    }
+
+    #[test]
     fn a_bad_enum_value_lang_or_timeout_is_classified_as_invalid_arguments() {
         let dir = std::env::temp_dir().join(format!("ra-mcp-codes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2702,6 +2790,42 @@ mod tests {
     }
 
     #[test]
+    fn open_world_notes_name_what_runs() {
+        let list = tools();
+        for (name, expected) in [
+            ("build", "Runs cargo"),
+            ("diff", "Runs the built port against recorded cases"),
+            ("shadow", "Runs gofmt for generated Go modules"),
+            (
+                "spec_check",
+                "Runs cargo and the built app against spec cases",
+            ),
+        ] {
+            let tool = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(tool["annotations"]["openWorldNote"], expected, "{name}");
+        }
+        for tool in list.as_array().unwrap() {
+            if tool["annotations"]["openWorldHint"] == true
+                && !matches!(
+                    tool["name"].as_str().unwrap(),
+                    "build" | "diff" | "shadow" | "spec_check"
+                )
+            {
+                assert_eq!(
+                    tool["annotations"]["openWorldNote"], "Runs the original's code or commands",
+                    "{}",
+                    tool["name"]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tools_carry_annotations() {
         let list = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
@@ -3010,6 +3134,21 @@ mod tests {
 
         let args = json!({ "crate": "rust/slug" });
         let cases = [
+            // Issue #1470: an agent reading `code` could not tell a missing folder from a crash.
+            ("no folder repo/nope", "not_found", false, None),
+            (
+                "13/22 recorded cases match; switch it on once they all do, or pass partial, only, or force",
+                "cases_mismatch",
+                false,
+                Some("rust-anything diff rust/slug"),
+            ),
+            // `enable` says the batch index differs in between, which is still a mismatch.
+            (
+                "13/22 recorded cases match (custom batch index differs); switch it on once they all do, or pass partial, only, or force",
+                "cases_mismatch",
+                false,
+                Some("rust-anything diff rust/slug"),
+            ),
             (
                 "no recorded cases to compare; run `rust-anything record` first",
                 "no_recording",

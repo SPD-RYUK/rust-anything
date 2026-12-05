@@ -126,11 +126,13 @@ fn the_public_api_is_found_in_every_language() {
         assert_eq!(state.kind, AppKind::Library);
         let blocked = lift::lift(&LiftOptions { repo: &repo }).unwrap();
         assert!(!blocked.lifted);
+        // Issue #1324: a library is wired with its unit crate and no flag, as front-door says.
+        let wire_hint = format!(
+            "no unit is wired yet: run `rust-anything app wire {} <unit crate>` first",
+            rust_anything::app::cli_path(&repo)
+        );
         assert!(
-            blocked
-                .blockers
-                .iter()
-                .any(|b| b.contains("no unit is wired")),
+            blocked.blockers.iter().any(|b| b.contains(&wire_hint)),
             "{name}: {:?}",
             blocked.blockers
         );

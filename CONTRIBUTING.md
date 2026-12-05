@@ -81,7 +81,8 @@ paths in what you commit. CI runs it on every file.
     what `log` and the MCP `log` tool read back from it.
   - `tests/sandbox.rs`: `record --sandbox` and `app record --sandbox` (no network, read-only
     source tree); skipped where bubblewrap or sandbox-exec cannot run.
-  - `tests/profile.rs`: `profile` on real Python (cProfile) and Node (`--cpu-prof`) workloads.
+  - `tests/profile.rs`: `profile` on real Python (cProfile) and Node (`--cpu-prof`) workloads, and
+    the hints `go` and `profile` give for a workload they cannot run.
   - `tests/switch.rs`: `enable` and `disable` on real source files.
   - `tests/package.rs`: `package` layouts and an installed napi port.
   - `tests/doctor.rs`: `doctor --json` and its exit code.
@@ -148,6 +149,8 @@ paths in what you commit. CI runs it on every file.
   - `tests/obligations_python_entries.rs`: entry points declared in Python manifests.
   - `tests/obligations_python_leaks.rs`: Python tracked objects that cross file boundaries.
   - `tests/obligations_reach.rs`: the files and directories the ledger reads.
+  - `tests/obligations_source.rs`: `rust/obligations-source.toml`, for an original the repository
+    keeps out of sight, and the commands and flags no detector can see.
   - `tests/obligations_surface.rs`: surface detection across modules and routing styles.
   - `tests/obligations_ts.rs`: TypeScript and JavaScript commands, flags, routes and environment
     variables.
