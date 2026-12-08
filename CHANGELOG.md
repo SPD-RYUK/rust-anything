@@ -8,8 +8,10 @@
   text, not the calls that wrote it, so the write leaves nothing to compare and the generated
   wrapper does not perform it for a caller whose replaced stream would see it — a stream that
   raises on the write behaved differently from the original under a port, with no word (#1907
-  by @SPD-RYUK). The generated Python shadow counts the same writes it could not compare in
-  `stats["uncompared_empty_writes"]` and names the function on stderr.
+  by @SPD-RYUK). The generated Python shadow counts the calls that made an empty write it could
+  not compare in `stats["uncompared_empty_writes"]` (one call counts once) and names the
+  function on stderr. Make a Python recording again to have the writes in it detected: one made
+  before this can hold post-call state yet omit them.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
