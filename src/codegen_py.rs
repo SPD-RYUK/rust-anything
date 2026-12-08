@@ -1239,7 +1239,8 @@ def _copy_back(target, source):
 def _effects(fn, changed):
     """A function the port runs for its effect on the arguments and the output: the binding answers
     `(result, changed arguments, printed text, exception)`; the arguments go back into the caller's
-    objects, the text to `sys.stdout`, then the result is returned or the exception raised."""
+    objects, the text to `sys.stdout`, then the result is returned or the exception raised. Empty
+    text is not written: a port's `stdout` string cannot show that an empty write happened."""
     def call(*args, **kwargs):
         ret, after, text, exc = fn(*args, **kwargs)
         for (position, name), value in zip(changed, after):

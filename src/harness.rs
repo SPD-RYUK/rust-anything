@@ -134,6 +134,10 @@ pub struct DiffOutcome {
     /// a project's tests): compared by return value only.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub legacy_cases: usize,
+    /// Python cases where the original wrote an empty string to standard output: the text
+    /// matches (there is none), but a port's `stdout` string cannot show the write itself.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub empty_writes: usize,
     /// Recorded cases the original crashed on (C): counted in `passed` without running the port.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_rerun: usize,
@@ -2064,6 +2068,16 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
              value was compared, not the arguments after the call or what it printed. Run \
              `rust-anything record` again to compare both",
             outcome.legacy_cases, outcome.total
+        ));
+    }
+    if outcome.empty_writes > 0 {
+        outcome.notes.push(format!(
+            "{} case{} called `sys.stdout.write(\"\")`: a port's `stdout` string holds text, \
+             not the calls that wrote it, so the empty write leaves nothing to compare and the \
+             generated wrapper does not perform it for a caller whose replaced stream would \
+             see the write",
+            outcome.empty_writes,
+            if outcome.empty_writes == 1 { "" } else { "s" }
         ));
     }
     if outcome.not_rerun > 0 {

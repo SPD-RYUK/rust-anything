@@ -631,6 +631,21 @@ def fields_of(instance, ignore=()):
         return None
 
 
+class Capture(io.StringIO):
+    """One call's standard output, and how it was written: an empty write leaves no text, so
+    only counting writes tells it from a call that never wrote (`writes`), and an empty write
+    made beside printed text from one that printed alone (`empty`)."""
+
+    writes = 0
+    empty = 0
+
+    def write(self, text):
+        self.writes += 1
+        if not text:
+            self.empty += 1
+        return super().write(text)
+
+
 def run_case(mod, c, rename=None):
     if c.get("class"):
         cls = getattr(mod, c["class"])
@@ -664,7 +679,7 @@ def run_case(mod, c, rename=None):
         fn = getattr(mod, c["fn"])
         args = call_args(c["args"], fn)
         before = argument_state(args, kwargs)
-        buffer = io.StringIO()
+        buffer = Capture()
         with contextlib.redirect_stdout(buffer):
             result = {"ok": enc(fn(*args, **call_kwargs(kwargs, rename)))}
     except (KeyboardInterrupt, SystemExit):
@@ -687,8 +702,13 @@ def post_state(args, kwargs, before, buffer):
     # The encoding distinguishes True from 1 and retains dictionary insertion order.
     fx = {key: value for key, value in now.items() if canon(value, False) != canon(before[key], False)}
     printed = buffer.getvalue() if buffer is not None else ""
-    if printed:
+    # A call that wrote only "" keeps an empty `stdout`, and any empty write is kept beside
+    # the text as `stdout_empty`: a port's `stdout: &mut String` holds the text alone, so
+    # `diff` names the write instead of passing it in silence.
+    if printed or (buffer is not None and buffer.writes):
         fx["stdout"] = printed
+    if buffer is not None and buffer.empty:
+        fx["stdout_empty"] = True
     return fx, now
 
 
@@ -900,7 +920,7 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
             sys.path.insert(0, directory)
     sort = key_order == "sort"
     messages = error_text == "messages"
-    summary = {"total": 0, "passed": 0, "failed": 0, "missing": [], "mismatches": [], "legacy_cases": 0}
+    summary = {"total": 0, "passed": 0, "failed": 0, "missing": [], "mismatches": [], "legacy_cases": 0, "empty_writes": 0}
     for index, line in enumerate(open(cases_path, encoding="utf-8")):
         if not line.strip():
             continue
@@ -928,6 +948,12 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
             actual = got
             if c.get("post"):
                 wanted = {k: c[k] for k in ("args_after", "kwargs_after", "stdout") if k in c}
+                # The recorded empty writes, counted for the verdict's note: `stdout_empty`
+                # beside printed text, or an empty `stdout` alone (an older recording of the
+                # same call). The flag itself is not compared: no port can show it.
+                if c.get("stdout_empty") or c.get("stdout") == "":
+                    summary["empty_writes"] += 1
+                fx.pop("stdout_empty", None)
                 expected.update(wanted)
                 actual.update(fx)
                 # Show both final states even when only one side changed an argument.

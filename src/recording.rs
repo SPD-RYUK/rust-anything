@@ -1652,7 +1652,7 @@ fn holds_int_beyond_i64(v: &Value) -> bool {
 
 /// The keys the Python harness adds next to `ok`/`error` for a call's effects on its arguments and
 /// output. They are not the call's result, so an int in them does not excuse a mismatch.
-const EFFECT_KEYS: [&str; 3] = ["args_after", "kwargs_after", "stdout"];
+const EFFECT_KEYS: [&str; 4] = ["args_after", "kwargs_after", "stdout", "stdout_empty"];
 
 fn result_holds_int_beyond_i64(expected: &Value) -> bool {
     match expected {
@@ -1678,7 +1678,7 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
 /// gives exactly the entry's `actual`: a different wrong result still fails. An entry with `when`
 /// explains every mismatch of its function, whatever the arguments, whose expected result (the
-/// `ok`/`error` part, not `args_after`, `kwargs_after` or `stdout`) holds an int beyond `i64`; one whose expected result fits still fails. `accepted` counts
+/// `ok`/`error` part, not `args_after`, `kwargs_after`, `stdout` or `stdout_empty`) holds an int beyond `i64`; one whose expected result fits still fails. `accepted` counts
 /// cases, not entries: one entry explains every recorded copy of its case, and every entry that
 /// matches a mismatch is in use.
 pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
