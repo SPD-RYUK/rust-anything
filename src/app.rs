@@ -4705,6 +4705,20 @@ pub(crate) fn replay_unwritten(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     replay_cases(opts).map(grouped)
 }
 
+fn check_library_options(opts: &ReplayOptions, name: &str) -> Result<()> {
+    for (flag, given) in [
+        ("--build", opts.build.is_some()),
+        ("--timeout", opts.timeout_secs.is_some()),
+        ("--port", opts.port.is_some()),
+    ] {
+        ensure!(
+            !given,
+            "{name} is a library: its cases replay through each unit's bindings, so {flag} does not apply"
+        );
+    }
+    Ok(())
+}
+
 fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     check_timeout(opts.timeout_secs)?;
     let repo = crate::walk::resolve_root(opts.repo)?;
@@ -4714,11 +4728,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         && let Ok(state) = crate::front_door::State::load(&repo)
         && state.kind == crate::front_door::AppKind::Library
     {
-        ensure!(
-            opts.build.is_none(),
-            "{} is a library: its cases replay through each unit's bindings, so --build does not apply",
-            state.name
-        );
+        check_library_options(opts, &state.name)?;
         return crate::library::replay_unwritten(&repo, &state, opts.case);
     }
     let record = format!(

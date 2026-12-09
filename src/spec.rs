@@ -60,6 +60,18 @@ fn crate_name(name: &str, from_flag: bool) -> Result<String> {
     Ok(name.to_string())
 }
 
+/// The crate name a folder gives by default: its own name, read from the absolute path as the
+/// CLI reads it, so `.` and `./` name the folder they stand for.
+fn folder_name(dir: &Path) -> Result<String> {
+    let dir = std::path::absolute(dir).with_context(|| format!("resolving {}", dir.display()))?;
+    crate_name(
+        &dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        false,
+    )
+}
+
 pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
     if dir.exists() {
         ensure!(dir.is_dir(), "{} is a file", dir.display());
@@ -75,12 +87,7 @@ pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
     }
     let name = match name {
         Some(n) => crate_name(n, true)?,
-        None => crate_name(
-            &dir.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            false,
-        )?,
+        None => folder_name(dir)?,
     };
     let config = serde_json::to_string_pretty(&app::Config::new(&name))? + "\n";
     let files: Vec<(String, String)> = vec![

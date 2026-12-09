@@ -915,6 +915,11 @@ const TOOL_META: &[ToolMeta] = &[
         [false, false, true, true],
     ),
     meta("map", "Map the port", [true, false, true, false]),
+    meta(
+        "cases",
+        "Summarize the recording",
+        [true, false, true, false],
+    ),
     meta("rules", "Port rules", [false, false, true, false]),
     meta("log", "Read the audit log", [true, false, true, false]),
     meta("package", "Lay out packages", [false, false, true, false]),
@@ -1020,7 +1025,7 @@ fn tool_schemas() -> Value {
             "description": "Regenerate a crate's bindings and its language wrapper (the JS loader, the Python package or the generated wrapper file) from the signatures in src/port.rs, after changing them, adding any new batch classes. Never touches port.rs.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
-                "batch": { "type": "array", "items": { "type": "string" }, "description": "Batch classes to add, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop." },
+                "batch": { "type": "array", "items": { "type": "string" }, "description": "Batch classes to add, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop. Pass `[]` to drop every batch of the crate and regenerate without them." },
             }, "required": ["crate"] },
         },
         {
@@ -1184,6 +1189,11 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root, or a crate folder made by `bridge`." }
             }, "required": ["repo"] },
+        },
+        {
+            "name": "cases",
+            "description": "What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only; use it instead of scripting over cases.jsonl.",
+            "inputSchema": { "type": "object", "properties": { "crate": crate_dir }, "required": ["crate"] },
         },
         {
             "name": "rules",
@@ -1787,12 +1797,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             out
         }
         "refresh" => {
-            let batch = strings("batch")?;
+            // `batch` missing: a plain refresh; `[]`: drop every batch (`--no-batch`).
+            let batch = opt_string_list(args, "batch")?;
             let crate_dir = path("crate")?;
-            serde_json::to_value(if batch.is_empty() {
-                bridge::refresh(&crate_dir)?
-            } else {
-                bridge::add_batches_as(&crate_dir, &batch, "batch")?
+            serde_json::to_value(match batch.as_deref() {
+                None => bridge::refresh(&crate_dir)?,
+                Some([]) => bridge::drop_batches(&crate_dir)?,
+                Some(batch) => bridge::add_batches_as(&crate_dir, batch, "batch")?,
             })?
         }
         "profile" => {
@@ -1985,6 +1996,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 strings("crates")?.into_iter().map(Into::into).collect();
             serde_json::to_value(crate::port_map::map(&path("repo")?, &crates)?)?
         }
+        "cases" => serde_json::to_value(crate::cases::read(&path("crate")?)?)?,
         "rules" => serde_json::to_value(crate::rules::add(&path("root")?, &strings("add")?)?)?,
         "log" => serde_json::to_value(crate::audit::read(&path("repo")?)?)?,
         "package" => {
@@ -3014,6 +3026,36 @@ mod tests {
     }
 
     #[test]
+    fn refresh_with_an_empty_batch_list_drops_the_crates_batches() {
+        let root = std::env::temp_dir().join(format!("ra-mcp-no-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("calc.py"),
+            "def add(a: int, b: int) -> int:\n    return a + b\n",
+        )
+        .unwrap();
+        let bridged = call(
+            "bridge",
+            &json!({ "root": root, "unit": "calc.py", "batch": ["add:a"] }),
+        )
+        .unwrap();
+        let dir = PathBuf::from(bridged["crate_dir"].as_str().unwrap());
+        assert_eq!(bridge::Manifest::load(&dir).unwrap().batches.len(), 1);
+
+        // No `batch` is a plain refresh: the batch stays.
+        call("refresh", &json!({ "crate": dir })).unwrap();
+        assert_eq!(bridge::Manifest::load(&dir).unwrap().batches.len(), 1);
+
+        let dropped = call("refresh", &json!({ "crate": dir, "batch": [] })).unwrap();
+        assert_eq!(dropped["dropped_allocator"], "mimalloc", "{dropped}");
+        assert!(bridge::Manifest::load(&dir).unwrap().batches.is_empty());
+        let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert!(!lib.contains("AddBatch"), "{lib}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn kind_profile_and_keep_reject_unknown_or_non_string_values() {
         assert_eq!(kind_arg(&json!({})).unwrap(), None);
         assert_eq!(kind_arg(&json!({ "kind": null })).unwrap(), None);
@@ -3124,6 +3166,7 @@ mod tests {
                 "shadow",
                 "map",
                 "log",
+                "cases",
                 "rules",
                 "package",
                 "gate",

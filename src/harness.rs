@@ -160,7 +160,7 @@ pub struct DiffOutcome {
 }
 
 /// Stamps a diff of the crate's own port with `port`, the version taken before it ran, and saves
-/// it as `.rust-anything/last-diff.json`, with the first mismatches only, as `diff` prints it.
+/// it as `.rust-anything/last-diff.json`, with the first mismatches and a few of every group.
 fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String) {
     let stamp = crate::state::Stamp::of(port, "diff");
     outcome.schema = Some(stamp.schema);
@@ -168,7 +168,7 @@ fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String) {
     outcome.port = Some(stamp.port);
     if let Ok(mut saved) = serde_json::to_value(&*outcome) {
         if let Some(m) = saved["mismatches"].as_array_mut() {
-            m.truncate(SHOWN_MISMATCHES);
+            *m = crate::mismatch::examples(m, SHOWN_MISMATCHES, EXAMPLES_PER_GROUP);
         }
         if let Some(batches) = saved.get_mut("batches").and_then(Value::as_array_mut) {
             for b in batches {
@@ -980,7 +980,13 @@ fn summarize(
         decoded: Vec::new(),
         timed_out: timed_out
             .iter()
-            .map(|c| serde_json::json!({ "fn": c["fn"].clone(), "args": c["args"].clone() }))
+            .map(|c| match c["class"].as_str() {
+                Some(class) => serde_json::json!({
+                    "fn": class,
+                    "args": [c["ctor"].clone(), c["calls"].clone()],
+                }),
+                None => serde_json::json!({ "fn": c["fn"].clone(), "args": c["args"].clone() }),
+            })
             .collect(),
         coverage,
         pinned: None,
@@ -1849,6 +1855,8 @@ pub(crate) fn pass_error_text(cmd: &mut Command, m: &Manifest) {
 
 /// The first mismatches a diff reports.
 const SHOWN_MISMATCHES: usize = 20;
+/// Mismatches `last-diff.json` keeps of each difference group, so a big group is inspectable.
+const EXAMPLES_PER_GROUP: usize = 3;
 
 pub fn diff(opts: &DiffOptions) -> Result<DiffOutcome> {
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
@@ -1991,7 +1999,6 @@ pub fn diff_android(
 
 fn diff_after(opts: &DiffOptions, exact: DiffOutcome, port: String) -> Result<DiffOutcome> {
     let mut outcome = located(settle(opts, exact)?);
-    outcome.mismatches.truncate(SHOWN_MISMATCHES);
     anyhow::ensure!(
         outcome.total > 0,
         "no recorded cases to compare; run `rust-anything record` first"
@@ -2000,6 +2007,8 @@ fn diff_after(opts: &DiffOptions, exact: DiffOutcome, port: String) -> Result<Di
         outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome, port);
     }
+    // After `keep_last`, which picks its examples from all of them.
+    outcome.mismatches.truncate(SHOWN_MISMATCHES);
     Ok(outcome)
 }
 
@@ -2025,7 +2034,15 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
                 )
             });
         let before = outcome.passed;
-        outcome = crate::tolerance::apply(
+        let apply = if manifest
+            .as_ref()
+            .is_some_and(|m| m.language == crate::lang::Lang::Go)
+        {
+            crate::tolerance::apply_go
+        } else {
+            crate::tolerance::apply
+        };
+        outcome = apply(
             outcome,
             crate::tolerance::check(t)?,
             ignores_key_order(opts) || !preserve_key_order,
@@ -5089,6 +5106,54 @@ name = \"x\"
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["port"], serde_json::json!(checked));
         assert_eq!(outcome.port.as_deref(), Some(checked.as_str()));
+    }
+
+    #[test]
+    fn a_saved_diff_keeps_examples_of_every_difference_group() {
+        let dir = crate::app::temp_dir("diff-examples").unwrap();
+        let case =
+            |f: &str, n: i64| serde_json::json!({"fn": f, "args": [n], "expected": 1, "actual": 2});
+        let mut n = 0;
+        let mut batch = |f: &str, count: usize| -> Vec<serde_json::Value> {
+            (0..count)
+                .map(|_| {
+                    n += 1;
+                    case(f, n)
+                })
+                .collect()
+        };
+        let mut mismatches = batch("big", 5);
+        mismatches.extend(batch("mid", 2));
+        mismatches.extend(batch("big", 13));
+        mismatches.extend(batch("big", 10));
+        mismatches.extend(batch("mid", 6));
+        mismatches.extend(batch("small", 5));
+        let mut outcome = super::DiffOutcome {
+            mismatches,
+            ..Default::default()
+        };
+        crate::mismatch::annotate(&mut outcome);
+        super::keep_last(&dir, &mut outcome, "p".into());
+        let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let kept = |f: &str| {
+            saved["mismatches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["fn"] == f)
+                .count()
+        };
+        assert_eq!(kept("big"), 18, "the first 20 stay, the rest of big goes");
+        assert_eq!(kept("mid"), 3, "the first 20 count toward a group's 3");
+        assert_eq!(kept("small"), 3, "a group past them gets its examples");
+        let order: Vec<i64> = saved["mismatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["args"][0].as_i64().unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     }
 
     #[cfg(unix)]

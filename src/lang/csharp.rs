@@ -864,11 +864,154 @@ fn modifiers(node: Node, source: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether a field declaration is `static` and can change after the type loads: not `readonly`
+/// and not `const`.
+fn is_static_mutable(field: Node, source: &str) -> bool {
+    let words = modifiers(field, source);
+    words.iter().any(|m| m == "static")
+        && !words
+            .iter()
+            .any(|m| matches!(m.as_str(), "readonly" | "const"))
+}
+
+/// The names of a class body's fields that are [`is_static_mutable`].
+fn static_mutable_fields(body: Node, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for field in named_children(body) {
+        if field.kind() != "field_declaration" || !is_static_mutable(field, source) {
+            continue;
+        }
+        for declaration in named_children(field) {
+            if declaration.kind() != "variable_declaration" {
+                continue;
+            }
+            for declarator in named_children(declaration) {
+                if declarator.kind() == "variable_declarator"
+                    && let Some(name) = declarator.child_by_field_name("name")
+                {
+                    // `@n` is an escaped spelling of `n`, so the `@` is dropped here and below; a
+                    // field declared `@n` and read as `n` is the same field (review of #1903).
+                    out.push(text(name, source).trim_start_matches('@').to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `node` is the operand of `nameof(...)`, which names the identifier without reading it.
+fn is_nameof_argument(node: Node, source: &str) -> bool {
+    // `n` sits in an `argument`; `Counter.n` sits in a `member_access_expression` that sits in one.
+    // Either way, walk up to the `argument_list` and check what called it (reviews of #1903).
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "argument_list" {
+            let Some(call) = parent.parent() else {
+                return false;
+            };
+            return call.kind() == "invocation_expression"
+                && call
+                    .child_by_field_name("function")
+                    .is_some_and(|f| text(f, source) == "nameof");
+        }
+        if parent.kind() == "method_declaration" || parent.kind() == "block" {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+/// Why a method that reads or writes one of its type's `fields` (from [`static_mutable_fields`])
+/// stays in the original: the port would own a second copy of the counter, and a recording of a
+/// few calls in one process holds the same numbers as one that starts at zero. A parameter or
+/// local of the same name hides the field.
+fn reads_static_field(
+    method: Node,
+    source: &str,
+    class: &str,
+    fields: &[String],
+) -> Option<String> {
+    if fields.is_empty() {
+        return None;
+    }
+    let mut locals = Vec::new();
+    syntax::walk(method, |node| {
+        let name = match node.kind() {
+            "parameter" | "variable_declarator" | "catch_declaration" => {
+                node.child_by_field_name("name")
+            }
+            "foreach_statement" => node.child_by_field_name("left"),
+            // `n => n * 2`: one parameter with no type is an `implicit_parameter`, which carries
+            // its name as its text; a typed one is a `parameter` (`(int n) => ...`).
+            "implicit_parameter" => Some(node),
+            _ => None,
+        };
+        if let Some(name) = name {
+            // `@n` and `n` are one identifier to C#; the `@` is an escape, not part of it.
+            locals.push(text(name, source).trim_start_matches('@').to_string());
+        }
+    });
+    let body = method.child_by_field_name("body")?;
+    let mut hit = None;
+    syntax::walk(body, |node| {
+        if hit.is_some() || node.kind() != "identifier" {
+            return;
+        }
+        let name = text(node, source);
+        if !fields.iter().any(|f| f == name) {
+            return;
+        }
+        let Some(parent) = node.parent() else {
+            return;
+        };
+        let is = |parent: Node, field: &str| {
+            parent
+                .child_by_field_name(field)
+                .is_some_and(|c| c.id() == node.id())
+        };
+        let field = match parent.kind() {
+            // `Next()` calls a method of the type, but `n()` calls the delegate the field holds:
+            // the field is the callee, so it is a read (review of #1903).
+            "invocation_expression" if is(parent, "function") => true,
+            // `nameof(Counter.n)` names the field through the class; it reads nothing either.
+            "member_access_expression"
+                if is(parent, "name") && is_nameof_argument(node, source) =>
+            {
+                false
+            }
+            "member_access_expression" if is(parent, "name") => {
+                parent.child_by_field_name("expression").is_some_and(|o| {
+                    let o = text(o, source);
+                    // A parameter or local of the class's own name hides the class: `Counter.Length`
+                    // reads that parameter, not the field. `Acme.Counter.n` names the same class by
+                    // its qualified name (reviews of #1903).
+                    let names_class =
+                        o == "this" || o == class || o.ends_with(&format!(".{class}"));
+                    !locals.iter().any(|l| l == o) && names_class
+                })
+            }
+            // `nameof(n)` asks for the identifier, not for its value, so it reads no state. Any
+            // other argument is read, unless a local shadows the field (reviews of #1903).
+            "argument" => !is_nameof_argument(node, source) && !locals.iter().any(|l| l == name),
+            _ => !locals.iter().any(|l| l == name),
+        };
+        if field {
+            hit = Some(super::reads_app_state(&format!(
+                "the static field `{name}`"
+            )));
+        }
+    });
+    hit
+}
+
 fn method_export(
     method: Node,
     qualified: &str,
+    class: &str,
     path: &str,
     source: &str,
+    fields: &[String],
     out: &mut Vec<ExportedFn>,
 ) {
     let mods = modifiers(method, source);
@@ -957,6 +1100,9 @@ fn method_export(
         "unknown".into()
     });
     if blocker.is_none() {
+        blocker = reads_static_field(method, source, class, fields);
+    }
+    if blocker.is_none() {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         blocker =
             super::effects::function_reason(super::Lang::Csharp, &names, text(method, source));
@@ -1011,14 +1157,15 @@ fn collect(node: Node, namespace: &str, path: &str, source: &str, out: &mut Vec<
                     continue;
                 };
                 let qualified = if namespace.is_empty() {
-                    class
+                    class.clone()
                 } else {
                     format!("{namespace}.{class}")
                 };
                 if let Some(body) = child.child_by_field_name("body") {
+                    let fields = static_mutable_fields(body, source);
                     for member in named_children(body) {
                         if member.kind() == "method_declaration" {
-                            method_export(member, &qualified, path, source, out);
+                            method_export(member, &qualified, &class, path, source, &fields, out);
                         }
                     }
                 }
@@ -1414,5 +1561,122 @@ mod tests {
             </ItemGroup></Project>"#;
         assert!(is_test_project(test_proj));
         assert!(package_references(test_proj).is_empty());
+    }
+
+    #[test]
+    fn an_escaped_field_name_and_a_qualified_nameof_are_read_by_their_bare_name() {
+        // `@n` and `n` are one identifier to C#, so a field declared `@n` and read as `n` is the
+        // same field; and `nameof(Counter.n)` names the field without reading it (reviews of
+        // #1903).
+        let src = "namespace Acme;\npublic static class Counter\n{\n\
+                   private static int @n;\n\
+                   public static int Read() { return n; }\n\
+                   public static string Named() { return nameof(Counter.n); }\n\
+                   }\n";
+        let fns = exports("src/Counter.cs", src);
+        let blocked: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_some()))
+            .collect();
+        assert_eq!(
+            blocked,
+            [("Read", true), ("Named", false)],
+            "the bare read hits the escaped field; `nameof` over the qualified name reads nothing"
+        );
+    }
+
+    #[test]
+    fn a_delegate_call_and_a_qualified_receiver_are_still_reads() {
+        // Three shapes the plain field check missed (reviews of #1903): a field holding a delegate
+        // that the method calls, the class named by its fully qualified name, and an argument that
+        // a local does shadow.
+        let src = "namespace Acme;\npublic static class Counter\n{\n\
+                   private static int n;\n\
+                   private static System.Func<int> d = () => 1;\n\
+                   public static int Called() { return d(); }\n\
+                   public static int Qualified() { return Acme.Counter.n; }\n\
+                   public static int Shadowed(int n) { return System.Math.Abs(n); }\n\
+                   }\n";
+        let fns = exports("src/Counter.cs", src);
+        let blocked: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_some()))
+            .collect();
+        assert_eq!(
+            blocked,
+            [("Called", true), ("Qualified", true), ("Shadowed", false)],
+            "the delegate and the qualified receiver read the field; the shadowed argument does not"
+        );
+    }
+
+    #[test]
+    fn a_name_that_hides_the_class_or_asks_for_a_name_is_not_a_read() {
+        // Two shapes that look like a field read and are not: a parameter named like the class
+        // hides it (`Counter.Length` reads that parameter), and `nameof(n)` names `n` without
+        // reading it (reviews of #1903).
+        let src = "namespace Acme;\npublic static class Counter\n{\n\
+                   private static int n;\n\
+                   public static int Size(int[] Counter) { return Counter.Length; }\n\
+                   public static string Named() { return nameof(n); }\n\
+                   public static int Reads() { return n; }\n\
+                   }\n";
+        let fns = exports("src/Counter.cs", src);
+        let blocked: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_some()))
+            .collect();
+        assert_eq!(
+            blocked,
+            [("Size", false), ("Named", false), ("Reads", true)],
+            "the parameter and nameof read nothing; the bare `n` still does"
+        );
+    }
+
+    #[test]
+    fn a_static_mutable_field_keeps_the_methods_that_touch_it() {
+        // Java and Kotlin keep a method that reads or writes a `static` field that can change
+        // (issue #1409's rule); the port would own a second copy, and a recording of a few calls
+        // in one process holds the same numbers as a port that starts at zero, so `diff` would
+        // pass. A `static readonly` or `const` field is a value the port can copy.
+        let src = "namespace Acme;\npublic static class Counter\n{\n\
+                   private static int n;\n\
+                   public static readonly int Max = 3;\n\
+                   private const int Step = 2;\n\
+                   public static int Next() { n += 1; return n; }\n\
+                   public static int Read() { return Counter.n; }\n\
+                   public static int Constant() { return Max * Step; }\n\
+                   public static int Twice(int n) { return n * 2; }\n\
+                   public static int Local() { int n = 4; return n; }\n\
+                   public static int Each(int[] xs) { int t = 0; foreach (var n in xs) { t += n; } return t; }\n\
+                   public static int Lambda() { System.Func<int, int> f = n => n * 2; return f(1); }\n\
+                   public static int Inner() { System.Func<int, int> f = x => x + n; return f(1); }\n\
+                   }\n";
+        let fns = exports("src/Counter.cs", src);
+        let blocked: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_some()))
+            .collect();
+        assert_eq!(
+            blocked,
+            [
+                ("Next", true),
+                ("Read", true),
+                ("Constant", false),
+                ("Twice", false),
+                ("Local", false),
+                ("Each", false),
+                ("Lambda", false),
+                ("Inner", true),
+            ]
+        );
+        let reason = |name: &str| -> String {
+            fns.iter()
+                .find(|f| f.name == name)
+                .and_then(|f| f.blocker.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(reason("Next"), "reads app state (the static field `n`)");
+        assert_eq!(reason("Read"), "reads app state (the static field `n`)");
+        assert_eq!(reason("Inner"), "reads app state (the static field `n`)");
     }
 }

@@ -324,3 +324,40 @@ fn clean_json_says_why_it_removed_nothing() {
     assert!(forced.get("next").is_none(), "removed, so nothing is next");
     assert!(!shared.join("file").exists(), "the file is gone");
 }
+
+#[test]
+fn cases_summarizes_a_recording_per_function() {
+    let dir = std::env::temp_dir().join(format!("rust-anything-cases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("cases.jsonl"),
+        concat!(
+            "{\"fn\":\"f\",\"args\":[\"a\",1],\"ok\":2}\n",
+            "{\"fn\":\"f\",\"args\":[{\"$utf16\":[55357]},1],\"error\":\"boom\"}\n",
+        ),
+    )
+    .unwrap();
+    let out = run(&["cases", "--json"], Some(&dir));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json(&out);
+    assert_eq!(v["cases"], 2);
+    let f = &v["functions"][0];
+    assert_eq!(
+        (f["name"].as_str(), f["threw"].as_u64()),
+        (Some("f"), Some(1))
+    );
+    assert_eq!(
+        f["params"][0],
+        serde_json::json!({"string": 1, "$utf16": 1})
+    );
+    let text = run(&["cases"], Some(&dir));
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("f: 2 cases, 1 threw (50%)"), "{text}");
+    assert!(text.contains("arg 0: $utf16 1, string 1"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

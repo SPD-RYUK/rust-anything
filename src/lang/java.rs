@@ -340,7 +340,31 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
+/// The first file (by path) of every folder, worked out once for a run: without it every
+/// `import a.b.*` and every import that names no file scans every path of the workspace.
+pub struct DirIndex<'a>(HashMap<&'a str, (&'a str, usize)>);
+
+impl<'a> DirIndex<'a> {
+    pub fn new(index: &HashMap<&'a str, usize>) -> Self {
+        let mut first: HashMap<&str, (&str, usize)> = HashMap::new();
+        for (&f, &i) in index {
+            if let Some((d, _)) = f.rsplit_once('/') {
+                let slot = first.entry(d).or_insert((f, i));
+                if f < slot.0 {
+                    *slot = (f, i);
+                }
+            }
+        }
+        Self(first)
+    }
+}
+
+pub fn resolve(
+    spec: &str,
+    index: &HashMap<&str, usize>,
+    ws: &Workspace,
+    dirs: &DirIndex,
+) -> super::Resolution {
     let first = spec.split('.').next().unwrap_or("");
     if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
         return super::Resolution::Stdlib;
@@ -353,12 +377,8 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             return super::Resolution::File(*i);
         }
         let dir = join(&p.src_root, &path);
-        if let Some((_, i)) = index
-            .iter()
-            .filter(|(f, _)| f.rsplit_once('/').is_some_and(|(d, _)| d == dir))
-            .min_by_key(|(f, _)| **f)
-        {
-            return super::Resolution::File(*i);
+        if let Some(&(_, i)) = dirs.0.get(dir.as_str()) {
+            return super::Resolution::File(i);
         }
     }
     // The table's Java rows are keyed by import prefix (`com.google.common` for Guava), so the
@@ -944,6 +964,39 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wildcard_import_resolves_to_the_first_file_of_the_folder_by_path() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let paths = [
+            "src/a/b/Zed.java",
+            "src/a/b/Alpha.java",
+            "src/a/b/c/Deep.java",
+            "src/a/Top.java",
+        ];
+        let index: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (*p, i)).collect();
+        let dirs = DirIndex::new(&index);
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            super::super::Resolution::File(i) => Some(paths[i]),
+            _ => None,
+        };
+        assert_eq!(file("a.b.*"), Some("src/a/b/Alpha.java"));
+        assert_eq!(file("a.b.Zed"), Some("src/a/b/Zed.java"));
+        // `import a.b.Zed.helper` names a member, not a file or a folder.
+        assert_eq!(file("a.b.Zed.helper"), None);
+        assert_eq!(file("a.*"), Some("src/a/Top.java"));
+        assert_eq!(file("x.y.*"), None);
+    }
 
     #[test]
     fn a_c_style_array_parameter_keeps_its_dimensions() {
